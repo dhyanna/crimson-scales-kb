@@ -677,12 +677,11 @@
       font-weight: 700; cursor: pointer; border: none;
       text-align: center; white-space: nowrap;
     }
-    .db-card-overlay { flex-direction: column; gap: 8px; }
-    .db-card-btn-enhance { background: #3a2a5a; color: #e6d8ff; }
-    .db-card-enhanced-badge {
-      position: absolute; top: 4px; right: 4px; font-size: 14px;
-      background: rgba(0,0,0,0.6); border-radius: 50%; padding: 2px 4px; z-index: 1;
+    .card-enhance-btn {
+      margin: 8px 0 0; padding: 6px 12px; border-radius: 6px; border: none; cursor: pointer;
+      font-size: 12px; font-weight: 700; background: #3a2a5a; color: #e6d8ff;
     }
+    .card-enhance-btn:hover { background: #4a3770; }
     .db-card-btn-add { background: var(--color-accent, #c9a84c); color: #000; }
     .db-card-btn-remove { background: #444; color: #fff; }
     .db-card-btn-disabled { opacity: 0.4; cursor: not-allowed; }
@@ -3115,6 +3114,7 @@
   <script src="campaign.js"></script>
   <script src="personalquest.js"></script>
   <script src="deckbuilder.js"></script>
+  <script src="enhancements.js"></script>
   <script src="scenario.js"></script>
 </body>
 </html>

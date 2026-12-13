@@ -33,8 +33,10 @@ async function initAuth() {
     if (currentUser) await resolveCurrentPlayer();
     updateAuthUI();
     loadCampaigns();
+    if (typeof refreshCardEnhancements === 'function') refreshCardEnhancements();
   });
   if (currentUser) await resolveCurrentPlayer();
+  if (typeof refreshCardEnhancements === 'function') refreshCardEnhancements();
 }
 
 async function resolveCurrentPlayer() {

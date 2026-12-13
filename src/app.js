@@ -350,10 +350,22 @@
             onerror="this.parentElement.classList.add('card-image-error'); this.parentElement.innerHTML='<span class=\'card-image-fallback\'>Image unavailable</span>'"
           >
         </div>` : ""}
+        ${typeof isKbAdmin === 'function' && isKbAdmin() ? `
+        <button class="card-enhance-btn" data-card-key="${card.id || card.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}">
+          ✨ ${card.originalImageUrl && card.imageUrl !== card.originalImageUrl ? 'Edit enhancement' : 'Enhance'}
+        </button>` : ''}
         <div class="card-commentary">${card.commentary}</div>
       </div>
     `).join("");
+
+    grid.querySelectorAll('.card-enhance-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const card = activeClassData().cards.find(c => (c.id || c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) === btn.dataset.cardKey);
+        if (card) openCardEnhanceModal(state.activeClass, card);
+      });
+    });
   }
+  window.renderClassCards = renderCards;
 
   // ===== RENDER PERKS =====
   function renderPerks() {

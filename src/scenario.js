@@ -758,16 +758,12 @@ function getCardDataById(charId, cardId) {
     // slugify match: "Chokehold" -> "chokehold"
     if (c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g,'') === cardId) return true;
     // imageUrl filename match: extract slug from URL
-    const urlSlug = c.imageUrl?.split('/').pop()?.replace(/\.jpe?g$/i,'') ?? '';
+    const urlSlug = (c.originalImageUrl ?? c.imageUrl)?.split('/').pop()?.replace(/\.jpe?g$/i,'') ?? '';
     if (urlSlug === cardId) return true;
     return false;
   }) ?? null;
   if (!found) console.warn(`[CSKB] Card not found: classId=${classId} cardId=${cardId}`);
-  // Enhanced cards use the character's custom image
-  const enhanced = found
-    ? sv.playState[charId]?.handCards?.find(r => r.card_id === cardId)?.enhanced_image
-    : null;
-  return enhanced ? { ...found, imageUrl: enhanced } : found;
+  return found;
 }
 
 // ── Compact negate damage (for action bar) ───────────────────────
@@ -1388,8 +1384,7 @@ function buildActiveCard(cardId, classId, charId, isPeeking = false) {
     c.name.toLowerCase().replace(/[^a-z0-9]/g, '-') === cardId
   );
   const displayName = card?.name ?? cardId;
-  const enhancedImg = sv.playState[charId]?.handCards?.find(r => r.card_id === cardId)?.enhanced_image;
-  const imgSrc = enhancedImg ?? card?.imageUrl ?? getCardBack(classId);
+  const imgSrc = card?.imageUrl ?? getCardBack(classId);
 
   // Charge dots — only interactive for own area, view-only when peeking
   const ps = sv.playState[charId];
