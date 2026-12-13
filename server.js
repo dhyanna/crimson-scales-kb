@@ -194,6 +194,53 @@ app.delete('/api/logs/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// ── Enhanced card images ──────────────────────────────────────────────────────
+// A character's card can be replaced with an externally edited image (e.g. with
+// stickers added). Stored beside the logs so the same volume keeps them.
+const CARD_IMG_DIR = path.join(LOG_DIR, 'card-images');
+fs.mkdirSync(CARD_IMG_DIR, { recursive: true });
+
+const CARD_IMG_NAME = /^[0-9a-f-]{36}\.(png|jpe?g|webp)$/;
+
+const cardImgUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, CARD_IMG_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase().replace('.jpeg', '.jpg');
+      cb(null, `${crypto.randomUUID()}${ext}`);
+    },
+  }),
+  limits: { fileSize: 4 * 1024 * 1024 }, // 4 MB
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext) && file.mimetype.startsWith('image/')) cb(null, true);
+    else cb(new Error('Only .png, .jpg or .webp images are accepted'));
+  },
+});
+
+// POST /api/card-image  (multipart, field "file") -> { url }
+app.post('/api/card-image', cardImgUpload.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  res.json({ url: `/api/card-images/${req.file.filename}` });
+});
+
+// GET /api/card-images/:name
+app.get('/api/card-images/:name', (req, res) => {
+  if (!CARD_IMG_NAME.test(req.params.name)) return res.status(400).end();
+  const filePath = path.join(CARD_IMG_DIR, req.params.name);
+  if (!fs.existsSync(filePath)) return res.status(404).end();
+  res.set('Cache-Control', 'public, max-age=31536000, immutable'); // names are unique per upload
+  res.sendFile(filePath);
+});
+
+// DELETE /api/card-images/:name  (when an enhancement is replaced or reverted)
+app.delete('/api/card-images/:name', (req, res) => {
+  if (!CARD_IMG_NAME.test(req.params.name)) return res.status(400).end();
+  const filePath = path.join(CARD_IMG_DIR, req.params.name);
+  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  res.json({ ok: true });
+});
+
 // Error handler for multer
 app.use((err, _req, res, _next) => {
   if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File too large (max 4 MB)' });

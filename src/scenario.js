@@ -763,7 +763,11 @@ function getCardDataById(charId, cardId) {
     return false;
   }) ?? null;
   if (!found) console.warn(`[CSKB] Card not found: classId=${classId} cardId=${cardId}`);
-  return found;
+  // Enhanced cards use the character's custom image
+  const enhanced = found
+    ? sv.playState[charId]?.handCards?.find(r => r.card_id === cardId)?.enhanced_image
+    : null;
+  return enhanced ? { ...found, imageUrl: enhanced } : found;
 }
 
 // ── Compact negate damage (for action bar) ───────────────────────
@@ -1384,7 +1388,8 @@ function buildActiveCard(cardId, classId, charId, isPeeking = false) {
     c.name.toLowerCase().replace(/[^a-z0-9]/g, '-') === cardId
   );
   const displayName = card?.name ?? cardId;
-  const imgSrc = card?.imageUrl ?? getCardBack(classId);
+  const enhancedImg = sv.playState[charId]?.handCards?.find(r => r.card_id === cardId)?.enhanced_image;
+  const imgSrc = enhancedImg ?? card?.imageUrl ?? getCardBack(classId);
 
   // Charge dots — only interactive for own area, view-only when peeking
   const ps = sv.playState[charId];

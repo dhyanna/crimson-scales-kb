@@ -723,8 +723,139 @@ function renderMilestoneTracker(milestoneCard) {
   `;
 }
 
+// ── CARD ENHANCEMENTS ────────────────────────────────────────
+// An enhanced card is the character's copy of a card with an externally edited
+// image (e.g. stickers added in Paint 3D). Stored on character_cards.enhanced_image.
+function enhancedImageFor(cardId) {
+  return db.cards.find(c => c.card_id === cardId)?.enhanced_image ?? null;
+}
+
+async function uploadEnhancedImage(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch('/api/card-image', { method: 'POST', body: formData });
+  if (!res.ok) {
+    let msg = 'Upload failed';
+    try { msg = (await res.json()).error ?? msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  return (await res.json()).url;
+}
+
+function deleteEnhancedImageFile(url) {
+  if (!url?.startsWith('/api/card-images/')) return;
+  fetch(url, { method: 'DELETE' }).catch(() => {});
+}
+
+async function saveEnhancedImage(cardId, url) {
+  let row = db.cards.find(c => c.card_id === cardId);
+  if (!row) {
+    // Sideboard card the character doesn't own a row for yet — nothing to attach to
+    throw new Error('This card is not in your pool yet.');
+  }
+  const old = row.enhanced_image;
+  const { error } = await sb().from('character_cards').update({ enhanced_image: url }).eq('id', row.id);
+  if (error) throw error;
+  row.enhanced_image = url;
+  if (old && old !== url) deleteEnhancedImageFile(old);
+}
+
+function openEnhanceModal(card) {
+  const cid = card.id || slugify(card.name);
+  const current = enhancedImageFor(cid);
+  const modal = document.createElement('div');
+  modal.className = 'db-modal-backdrop';
+  modal.id = 'db-enhance-modal';
+  modal.innerHTML = `
+    <div class="db-modal">
+      <div class="db-modal-header">
+        <h3 class="db-modal-title">✨ Enhance — ${card.name}</h3>
+        <button class="campaign-wizard-close" id="db-enhance-close">✕</button>
+      </div>
+      <p class="db-modal-desc">Edit the card image outside the app (for example, add enhancement stickers in Paint 3D), then upload the edited image here. It replaces this card's image everywhere in the app for your character.</p>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;margin:12px 0">
+        <div style="text-align:center">
+          <div style="font-size:11px;color:#888;margin-bottom:4px">Original</div>
+          <img src="${card.imageUrl}" style="width:150px;border-radius:8px">
+        </div>
+        <div style="text-align:center">
+          <div style="font-size:11px;color:#888;margin-bottom:4px">${current ? 'Current enhanced' : 'New image'}</div>
+          <img id="db-enhance-preview" src="${current ?? ''}" style="width:150px;border-radius:8px;${current ? '' : 'visibility:hidden'}">
+        </div>
+      </div>
+      <input type="file" id="db-enhance-file" accept="image/png,image/jpeg,image/webp" style="width:100%;margin-bottom:8px">
+      <div style="font-size:11px;color:#888">PNG, JPG or WebP, up to 4 MB. Tip: save at the same proportions as the original card.</div>
+      <div class="wizard-nav" style="margin-top:16px">
+        ${current ? '<button class="wizard-btn wizard-btn-back" id="db-enhance-revert">↩ Revert to original</button>' : '<button class="wizard-btn wizard-btn-back" id="db-enhance-cancel">Cancel</button>'}
+        <button class="wizard-btn wizard-btn-primary" id="db-enhance-save" disabled>✓ Save enhanced image</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+
+  const close = () => modal.remove();
+  document.getElementById('db-enhance-close').addEventListener('click', close);
+  document.getElementById('db-enhance-cancel')?.addEventListener('click', close);
+
+  const fileInput = document.getElementById('db-enhance-file');
+  const saveBtn = document.getElementById('db-enhance-save');
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (!file) { saveBtn.disabled = true; return; }
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('File too large — max 4MB', true);
+      fileInput.value = ''; saveBtn.disabled = true; return;
+    }
+    const preview = document.getElementById('db-enhance-preview');
+    preview.src = URL.createObjectURL(file);
+    preview.style.visibility = 'visible';
+    saveBtn.disabled = false;
+  });
+
+  saveBtn.addEventListener('click', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Uploading...';
+    try {
+      const url = await uploadEnhancedImage(file);
+      try {
+        await saveEnhancedImage(cid, url);
+      } catch (err) {
+        deleteEnhancedImageFile(url); // don't leave an orphan upload behind
+        throw err;
+      }
+      close();
+      showToast('✨ Card enhanced!');
+      renderDeckBuilder();
+    } catch (err) {
+      showToast('Enhance failed: ' + err.message, true);
+      saveBtn.disabled = false;
+      saveBtn.textContent = '✓ Save enhanced image';
+    }
+  });
+
+  document.getElementById('db-enhance-revert')?.addEventListener('click', async () => {
+    if (!confirm(`Revert "${card.name}" to its original image? The enhanced image will be deleted.`)) return;
+    try {
+      const row = db.cards.find(c => c.card_id === cid);
+      const old = row?.enhanced_image;
+      const { error } = await sb().from('character_cards').update({ enhanced_image: null }).eq('id', row.id);
+      if (error) throw error;
+      row.enhanced_image = null;
+      deleteEnhancedImageFile(old);
+      close();
+      showToast('Card reverted to its original image.');
+      renderDeckBuilder();
+    } catch (err) {
+      showToast('Revert failed: ' + err.message, true);
+    }
+  });
+}
+
 function renderCardTile(card, inHand, handFull = false, highlightClass = '', locked = false) {
   const cid = card.id || slugify(card.name);
+  const enhancedUrl = enhancedImageFor(cid);
+  const canEnhance = db.cards.some(c => c.card_id === cid) && db.campaignPhase !== 'scenario';
   const action = inHand ? 'remove' : 'add';
   const scenarioLocked = db.campaignPhase === 'scenario';
   const btnLabel = locked ? '🔒 Permanent' : (scenarioLocked ? '🔒 Scenario active' : (inHand ? '↓ Move to Sideboard' : '↑ Add to Hand'));
@@ -736,14 +867,16 @@ function renderCardTile(card, inHand, handFull = false, highlightClass = '', loc
   return `
     <div class="db-card-tile ${highlightClass}" data-card-id="${cid}">
       <div class="db-card-img-wrap" data-card-id="${cid}">
-        <img src="${card.imageUrl}" class="db-card-img" alt="${card.name}"
+        <img src="${enhancedUrl ?? card.imageUrl}" class="db-card-img" alt="${card.name}"
           onerror="this.parentElement.classList.add('db-img-error')">
+        ${enhancedUrl ? '<span class="db-card-enhanced-badge" title="Enhanced">✨</span>' : ''}
         <div class="db-card-overlay">
           <button class="db-card-btn ${btnClass}"
             data-action="${action}" data-card-id="${cid}"
             ${isDisabled ? 'disabled' : ''}>
             ${btnLabel}
           </button>
+          ${canEnhance ? `<button class="db-card-btn db-card-btn-enhance" data-enhance-card-id="${cid}">✨ ${enhancedUrl ? 'Edit enhancement' : 'Enhance'}</button>` : ''}
         </div>
       </div>
       <div class="db-card-label">
@@ -973,6 +1106,15 @@ function bindDeckBuilderEvents() {
     await completePq();
     renderDeckBuilder();
     showToast('⚔️ Quest complete! Speak with your Campaign Manager to retire between scenarios.');
+  });
+
+  // Enhance buttons
+  document.querySelectorAll('.db-card-btn-enhance').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const card = db.allClassCards.find(c => (c.id || slugify(c.name)) === btn.dataset.enhanceCardId);
+      if (card) openEnhanceModal(card);
+    });
   });
 
   // Card move buttons
