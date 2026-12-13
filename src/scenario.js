@@ -2611,15 +2611,14 @@ function openEndScenarioModal() {
       const outcome = btn.dataset.outcome;
       const details = document.getElementById('sv-outcome-details');
       if (outcome === 'completed') {
-        // Show each player's battle goal result as currently stored in the DB (this
+        // Show each player's treasure state as currently stored in the DB (this
         // browser's cache can be stale), so the GM reviews what will really be awarded.
         try {
           const { data: rows } = await sb().from('scenario_party')
-            .select('character_id, battle_goal_completed, looted_treasure').eq('scenario_id', s.id);
+            .select('character_id, looted_treasure').eq('scenario_id', s.id);
           for (const r of rows ?? []) {
             const ps = sv.playState[r.character_id];
             if (!ps) continue;
-            ps.bgCompleted = r.battle_goal_completed ?? false;
             ps.lootedTreasure = r.looted_treasure ?? false;
           }
         } catch (err) { console.warn('Could not refresh battle goal state:', err); }
@@ -2632,32 +2631,6 @@ function openEndScenarioModal() {
 }
 
 function buildCompletedDetails(party, s) {
-  const bgRows = party.map(m => {
-    const ps = sv.playState[m.character_id] ?? {};
-    const playerName = m.player?.player_name ?? '?';
-    const cls = m.characters?.class_id ?? '';
-    const bgCard = m.battle_goal_card;
-    const bgData = bgCard && typeof BATTLE_GOAL_DATA !== 'undefined' ? BATTLE_GOAL_DATA[bgCard] : null;
-    const achieved = ps.bgCompleted ?? false;
-    const bgTitle = bgData ? bgData.title : (bgCard ?? 'No BG');
-    const battleGoalsDone = (sv.campaign.players ?? []).find(p => p.id === m.player_id)?.battle_goals_completed ?? 0;
-    const bgAlreadyDone = battleGoalsDone >= 5;
-    // GM can correct the result here (e.g. a player forgot to check their battle goal tracker)
-    const override = bgAlreadyDone
-      ? '<span class="sv-bg-summary-result sv-bg-success">⭐ Party goal met</span>'
-      : `<label class="sv-bg-override-label ${achieved ? 'sv-bg-success' : 'sv-bg-fail'}">
-           <input type="checkbox" class="sv-bg-override-check" data-char-id="${m.character_id}" ${achieved ? 'checked' : ''}>
-           <span class="sv-bg-override-text">${achieved ? '✅ Success' : '❌ Not achieved'}</span>
-         </label>`;
-    return `
-      <div class="sv-bg-summary-row">
-        ${classIcon(cls, 18)}
-        <span class="sv-bg-summary-name">${playerName}</span>
-        <span class="sv-bg-summary-card">${bgTitle}</span>
-        ${override}
-      </div>`;
-  }).join('');
-
   // Treasure tile: each player can loot one per campaign, so only players who haven't yet
   const treasureRows = party.map(m => {
     const player = (sv.campaign.players ?? []).find(p => p.id === m.player_id);
@@ -2681,14 +2654,21 @@ function buildCompletedDetails(party, s) {
       ${treasureRows}
     </div>` : '';
 
+  // Remote Beetle: single use per scenario; 10 uses unlock Section 44D
+  const showBeetle = !sv.campaign.read_44d && typeof isBeetleUnlocked === 'function' && isBeetleUnlocked(sv.campaign);
+  const beetleSection = showBeetle ? `
+    <div class="sv-outcome-section">
+      <div class="sv-outcome-section-title">🪲 Remote Beetle</div>
+      <label class="sv-override-check-label">
+        <input type="checkbox" id="sv-beetle-used">
+        The Remote Beetle was used this scenario (${Math.min(10, sv.campaign.beetle_uses ?? 0)}/10 so far)
+      </label>
+    </div>` : '';
+
   const isSideScenario = s.scenario_number >= 51 && s.scenario_number <= 55;
 
   return `
-    <div class="sv-outcome-section">
-      <div class="sv-outcome-section-title">🎯 Battle Goals</div>
-      ${bgRows}
-      <div class="sv-bg-override-hint">Check or uncheck a box to correct a result before confirming.</div>
-    </div>
+    ${beetleSection}
     ${treasureSection}
     ${isSideScenario ? `<div class="sv-outcome-note">⭐ Side Scenario ${s.scenario_number} — Party Goal will be marked complete</div>` : ''}
     <div class="sv-outcome-section" style="margin-top:12px">
@@ -2734,7 +2714,7 @@ function bindOutcomeDetails(modal, outcome) {
   }
 
   // Battle goal result overrides — update the label live as the GM toggles
-  modal.querySelectorAll('.sv-bg-override-check, .sv-treasure-override-check').forEach(chk => {
+  modal.querySelectorAll('.sv-treasure-override-check').forEach(chk => {
     const isTreasure = chk.classList.contains('sv-treasure-override-check');
     chk.addEventListener('change', () => {
       const label = chk.closest('.sv-bg-override-label');
@@ -2755,16 +2735,13 @@ function bindOutcomeDetails(modal, outcome) {
     const forcedLink = flCheck?.checked ?? false;
     const linkNum = parseInt(document.getElementById('sv-link-num')?.value ?? '0') || 0;
     const linkName = document.getElementById('sv-link-name')?.value?.trim() ?? '';
-    const bgOverrides = {};
-    modal.querySelectorAll('.sv-bg-override-check').forEach(chk => {
-      bgOverrides[chk.dataset.charId] = chk.checked;
-    });
+    const beetleUsed = document.getElementById('sv-beetle-used')?.checked ?? false;
     const treasureOverrides = {};
     modal.querySelectorAll('.sv-treasure-override-check').forEach(chk => {
       treasureOverrides[chk.dataset.charId] = chk.checked;
     });
     try {
-      await handleCompletedOutcome(forcedLink, linkNum, linkName, bgOverrides, treasureOverrides);
+      await handleCompletedOutcome(forcedLink, linkNum, linkName, treasureOverrides, beetleUsed);
       modal.remove();
     } catch (err) {
       console.error('handleCompletedOutcome failed:', err);
@@ -2788,7 +2765,7 @@ function getPartyCharacterNames() {
     .map(m => m.characters?.character_name ?? m.player?.player_name ?? '?');
 }
 
-async function handleCompletedOutcome(forcedLink, linkScenarioNum, linkScenarioName, bgOverrides = {}, treasureOverrides = {}) {
+async function handleCompletedOutcome(forcedLink, linkScenarioNum, linkScenarioName, treasureOverrides = {}, beetleUsed = false) {
   const s = sv.scenario;
   const party = s.scenario_party ?? [];
   const campaignId = sv.campaign.id;
@@ -2802,21 +2779,13 @@ async function handleCompletedOutcome(forcedLink, linkScenarioNum, linkScenarioN
   // in their own browsers, which was silently under-awarding party goals at completion.
   const { data: freshPartyRows } = await sb()
     .from('scenario_party')
-    .select('character_id, looted_treasure, battle_goal_completed')
+    .select('character_id, looted_treasure')
     .eq('scenario_id', s.id);
 
-  // 2. Award battle goals for players who succeeded (only if < 5 total)
+  // 2. Award treasure tiles (battle goals are no longer tracked)
   for (const m of party) {
     const ps = sv.playState[m.character_id] ?? {};
     const freshRow = (freshPartyRows ?? []).find(r => r.character_id === m.character_id);
-    const dbBgCompleted = freshRow?.battle_goal_completed ?? ps.bgCompleted ?? false;
-    // The GM's choice on the final review screen wins over what the player had checked
-    const reallyBgCompleted = Object.prototype.hasOwnProperty.call(bgOverrides, m.character_id)
-      ? bgOverrides[m.character_id]
-      : dbBgCompleted;
-    if (reallyBgCompleted !== dbBgCompleted) {
-      await saveBgCompletedForChar(m.character_id, reallyBgCompleted);
-    }
     const dbLooted = freshRow?.looted_treasure ?? ps.lootedTreasure ?? false;
     const reallyLooted = Object.prototype.hasOwnProperty.call(treasureOverrides, m.character_id)
       ? treasureOverrides[m.character_id]
@@ -2831,13 +2800,6 @@ async function handleCompletedOutcome(forcedLink, linkScenarioNum, linkScenarioN
     }
     const player = (sv.campaign.players ?? []).find(p => p.id === m.player_id);
     if (!player) continue;
-    // Party goal counts battle goal CARDS completed, not perk checks earned:
-    // a double-check card is still a single completed battle goal.
-    if (reallyBgCompleted && (player.battle_goals_completed ?? 0) < 5) {
-      const newCount = Math.min(5, (player.battle_goals_completed ?? 0) + 1);
-      await sb().from('players').update({ battle_goals_completed: newCount }).eq('id', player.id);
-    }
-
     // Award treasure tile if looted
     if (reallyLooted && !player.treasure_looted) {
       await sb().from('players').update({ treasure_looted: true }).eq('id', player.id);
@@ -2852,6 +2814,14 @@ async function handleCompletedOutcome(forcedLink, linkScenarioNum, linkScenarioN
   // 4. Increment scenario completions
   const currentCompletions = sv.campaign.scenario_completions ?? 0;
   await sb().from('campaigns').update({ scenario_completions: currentCompletions + 1 }).eq('id', campaignId);
+
+  // 4a. Remote Beetle: one use per scenario, 10 uses unlock Section 44D
+  if (beetleUsed) {
+    const { data: bc } = await sb().from('campaigns').select('beetle_uses').eq('id', campaignId).maybeSingle();
+    const uses = Math.min(10, (bc?.beetle_uses ?? 0) + 1);
+    await sb().from('campaigns').update({ beetle_uses: uses }).eq('id', campaignId);
+    if (uses >= 10) showToast('🪲 Remote Beetle used 10 times — read Section 44D! Mark it read in Party Progress.');
+  }
 
   // 4b. Merchant's Guild Hall: every 5 successfully completed (non-replay) scenarios
   //     after Section 37D was read earns one reward for the CM to choose.

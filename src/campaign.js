@@ -972,12 +972,23 @@ function computeGoals(campaign, players) {
   };
 }
 
+// ── REMOTE BEETLE (party item unlocked by the party goals) ────
+const BEETLE_USES_NEEDED = 10;
+
+// Unlocked once Section 53A has been read (or the party goals are complete)
+function isBeetleUnlocked(campaign) {
+  if (campaign.read_53a) return true;
+  const g = computeGoals(campaign, campaign.players ?? []);
+  return !!g && [g.goal1, g.goal2, g.goal3, g.goal4, g.goal5].filter(Boolean).length >= 4;
+}
+
 function renderPartyProgress(campaign, players, myPlayer) {
   const show37d = !campaign.read_37d;
   const goals = computeGoals(campaign, players);
   const show53a = goals && !campaign.read_53a;
   const showGuild = !!campaign.read_37d;
-  if (!show37d && !show53a && !showGuild) return '';
+  const showBeetle = !campaign.read_44d && isBeetleUnlocked({ ...campaign, players });
+  if (!show37d && !show53a && !showGuild && !showBeetle) return '';
 
   const completions = campaign.scenario_completions ?? 0;
 
@@ -1053,6 +1064,35 @@ function renderPartyProgress(campaign, players, myPlayer) {
       </div>`;
   }
 
+  // Remote Beetle tracker
+  let sectionBeetle = '';
+  let beetleDone = false;
+  if (showBeetle) {
+    const uses = Math.min(BEETLE_USES_NEEDED, campaign.beetle_uses ?? 0);
+    beetleDone = uses >= BEETLE_USES_NEEDED;
+    const boxes = Array.from({ length: BEETLE_USES_NEEDED }, (_, i) =>
+      `<button class="party-check-box ${i < uses ? 'party-check-filled' : ''}"
+        data-tracker="beetle" data-campaign-id="${campaign.id}" data-index="${i}" ${isCM(players) ? '' : 'disabled'}>
+        ${i < uses ? '✓' : ''}
+      </button>`).join('');
+    sectionBeetle = `
+      <div class="party-tracker">
+        <div class="party-tracker-title">🪲 Remote Beetle <span class="party-tracker-count">${uses}/${BEETLE_USES_NEEDED} uses</span></div>
+        <div class="party-tracker-desc">Single use per scenario. Mark it as used when completing a scenario; after ${BEETLE_USES_NEEDED} uses, read Section 44D.</div>
+        <div style="display:flex;gap:12px;align-items:flex-start">
+          <img src="cs-remote-beetle.png" alt="Remote Beetle" class="sv-zoomable" style="width:90px;border-radius:6px;flex-shrink:0">
+          <div class="party-tracker-boxes" style="flex-wrap:wrap">${boxes}</div>
+        </div>
+        ${beetleDone ? `
+          <div class="party-tracker-banner">
+            Read <strong>Section 44D</strong> from the section book!
+            <button class="party-mark-read-btn" data-tracker="44d" data-campaign-id="${campaign.id}">
+              ✓ Mark as Read
+            </button>
+          </div>` : ''}
+      </div>`;
+  }
+
   // 53A section
   let section53a = '';
   if (show53a) {
@@ -1125,11 +1165,11 @@ function renderPartyProgress(campaign, players, myPlayer) {
 
   return `
     <div class="campaign-available-toggle" data-list-id="progress-${campaign.id}">
-      📋 Party Progress${guildPending > 0 ? ' 🎁' : ''}
+      📋 Party Progress${guildPending > 0 || beetleDone ? ' 🎁' : ''}
       <span class="campaign-inactive-chevron">▼</span>
     </div>
     <div class="campaign-collapsible" id="progress-${campaign.id}" style="display:none">
-      ${section37d}${sectionGuild}${section53a}
+      ${section37d}${sectionGuild}${sectionBeetle}${section53a}
     </div>`;
 }
 
@@ -1218,19 +1258,34 @@ function bindCampaignListEvents(campaigns) {
     });
   });
 
+  // Remote Beetle — progress boxes (CM correction)
+  document.querySelectorAll('.party-check-box[data-tracker="beetle"]').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const campaignId = btn.dataset.campaignId;
+      const idx = parseInt(btn.dataset.index);
+      const campaign = campaigns.find(c => c.id === campaignId);
+      if (!campaign) return;
+      const current = Math.min(BEETLE_USES_NEEDED, campaign.beetle_uses ?? 0);
+      const newVal = idx < current ? idx : idx + 1;
+      await sb().from('campaigns').update({ beetle_uses: newVal }).eq('id', campaignId);
+      loadCampaigns();
+    });
+  });
+
   // Party progress — mark as read buttons
   document.querySelectorAll('.party-mark-read-btn').forEach(btn => {
     btn.addEventListener('click', async e => {
       e.stopPropagation();
       const campaignId = btn.dataset.campaignId;
       const tracker = btn.dataset.tracker;
-      const col = tracker === '37d' ? 'read_37d' : 'read_53a';
+      const col = tracker === '37d' ? 'read_37d' : tracker === '44d' ? 'read_44d' : 'read_53a';
       const update = { [col]: true };
       // Reading 37D unlocks the Merchant's Guild Hall, with one reward on first read
       if (tracker === '37d') update.guild_pending = 1;
       await sb().from('campaigns').update(update).eq('id', campaignId);
       loadCampaigns();
-      showToast(`Section ${tracker === '37d' ? '37D' : '53A'} marked as read. Tracker removed.`);
+      showToast(`Section ${tracker === '37d' ? '37D' : tracker === '44d' ? '44D' : '53A'} marked as read. Tracker removed.`);
     });
   });
 
@@ -1550,7 +1605,6 @@ function openScenarioWizard(campaign) {
   const overlay = document.getElementById('scenario-wizard-overlay');
   if (!overlay) { console.error('scenario-wizard-overlay not found'); return; }
   const partyList = document.getElementById('scenario-party-list');
-  const bgFields = document.getElementById('scenario-bg-fields');
   const confirmBtn = document.getElementById('scenario-wizard-confirm');
   if (!confirmBtn) { console.error('scenario-wizard-confirm not found'); return; }
 
@@ -1572,27 +1626,11 @@ function openScenarioWizard(campaign) {
       </label>`;
   }).join('') : '<div style="font-size:13px;color:#888;padding:8px">No active characters found. Create characters first.</div>';
 
-  function updateBGFields() {
-    const checked = [...document.querySelectorAll('.scenario-party-check:checked')];
-    bgFields.innerHTML = checked.length ? `
-      <div class="wizard-label" style="margin-bottom:6px">Battle Goal Card Numbers</div>
-      ${checked.map(cb => {
-        const char = activeChars.find(c => c.id === cb.dataset.charId);
-        const player = (campaign.players ?? []).find(p => p.id === char?.assigned_player_id);
-        const cls = CLASS_DISPLAY[char?.class_id] ?? { name: char?.class_id };
-        return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-          <span style="font-size:12px;min-width:140px;color:var(--color-text-secondary,#888)">${player?.player_name ?? '?'} (${cls.name})</span>
-          <input type="text" class="wizard-input scenario-bg-input" data-char-id="${cb.dataset.charId}" placeholder="e.g. 474" style="flex:1;padding:6px 8px;font-size:13px">
-        </div>`;
-      }).join('')}` : '';
-  }
-
   function validateWizard() {
     const num = document.getElementById('scenario-number').value.trim();
     const name = document.getElementById('scenario-name').value.trim();
     const checked = document.querySelectorAll('.scenario-party-check:checked').length;
     confirmBtn.disabled = !(num && name && checked >= 1);
-    updateBGFields();
   }
 
   partyList.addEventListener('change', validateWizard);
@@ -1630,13 +1668,9 @@ function openScenarioWizard(campaign) {
       const scenario = await createScenario(campaign.id, myPlayer?.id, number, name, goal, isReplay, replayNumber);
       const checked = [...document.querySelectorAll('.scenario-party-check:checked')];
       // Insert all party members first before activating
-      await Promise.all(checked.map(cb => {
-        const bgInput = document.querySelector(`.scenario-bg-input[data-char-id="${cb.dataset.charId}"]`);
-        const bgKey = typeof resolveBattleGoalKey !== 'undefined'
-          ? resolveBattleGoalKey(bgInput?.value.trim())
-          : (bgInput?.value.trim() || null);
-        return addScenarioPartyMember(scenario.id, cb.dataset.charId, cb.dataset.playerId, bgKey);
-      }));
+      await Promise.all(checked.map(cb =>
+        addScenarioPartyMember(scenario.id, cb.dataset.charId, cb.dataset.playerId, null)
+      ));
       // Only NOW activate the scenario — Realtime fires to other browsers with all party ready
       await Promise.all([
         sb().from('scenarios').update({ status: 'active' }).eq('id', scenario.id),
